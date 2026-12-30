@@ -25,15 +25,18 @@ jobs:
 
       - name: Checkout baseline commit and apply ordered step scripts
         run: |
+          # Copy build control files out of the worktree BEFORE checkout (they are not in the baseline tree)
+          mkdir -p /tmp/g7615-steps
+          cp -a .g7615-build/steps/. /tmp/g7615-steps/
+          cp .g7615-build/assertions.sh /tmp/g7615-assertions.sh 2>/dev/null || true
+          ls -l /tmp/g7615-steps/
+          for f in /tmp/g7615-steps/*.sh; do [ -f "$f" ] || { echo "NO STEP SCRIPTS FOUND"; exit 1; }; done
           BASE="$(cat .g7615-build/base.txt | tr -d '[:space:]')"
           echo "BASE=$BASE"
           echo "BASE=$BASE" >> "$GITHUB_ENV"
           git checkout --detach "$BASE"
-          # Copy build control files out of the worktree before checkout
-          mkdir -p /tmp/g7615-steps
-          cp -a .g7615-build/steps/. /tmp/g7615-steps/ 2>/dev/null || true
-          cp .g7615-build/assertions.sh /tmp/g7615-assertions.sh 2>/dev/null || true
-          for s in $(ls -1 /tmp/g7615-steps/*.sh 2>/dev/null | sort); do
+          git log -1 --format='%H %s'
+          for s in $(ls -1 /tmp/g7615-steps/*.sh | sort); do
             echo "=== APPLY STEP: $(basename "$s") ==="
             bash "$s"
           done
@@ -76,14 +79,50 @@ jobs:
           grep -q '^CONFIG_PACKAGE_kmod-mt7915e=m$' .config
           echo "CONFIG OK"
 
+      - name: Restore dl cache
+        id: cache-dl
+        uses: actions/cache/restore@v4
+        with:
+          path: dl
+          key: g7615-dl-v1
+
+      - name: Restore host tool and toolchain cache
+        id: cache-tc
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            staging_dir/host
+            staging_dir/hostpkg
+            staging_dir/toolchain-*
+          key: g7615-toolchain-v1-${{ github.run_number }}
+          restore-keys: |
+            g7615-toolchain-v1-
+
       - name: Download source packages
         run: |
           make download -j8 || make download -j1 V=s
           find dl -size -1024c -exec ls -l {} \;
 
+      - name: Save dl cache
+        if: steps.cache-dl.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: dl
+          key: g7615-dl-v1
+
       - name: Compile
         run: |
           env -u CI -u GITHUB_ACTIONS make -j$(nproc) || env -u CI -u GITHUB_ACTIONS make -j1 V=s
+
+      - name: Save host tool and toolchain cache
+        if: success()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            staging_dir/host
+            staging_dir/hostpkg
+            staging_dir/toolchain-*
+          key: g7615-toolchain-v1-${{ github.run_number }}
 
       - name: Collect and publish release assets
         run: |
