@@ -1,0 +1,388 @@
+From 3dfd4808f26d2f2992ef796c0b141f3f9d728871 Mon Sep 17 00:00:00 2001
+From: Open ONU <openonu@hotmail.com>
+Date: Wed, 30 Dec 2026 03:37:54 +0000
+Subject: [PATCH] taurus: dts: split pe-atu-shadow into single-reg
+ reserved-memory nodes
+
+Upstream Linux commit 7b9f263909a5 ('of: reserved_mem: only support one
+<base size> entry in reg property') changed __reserved_mem_reserve_reg()
+to reserve only the first <base size> tuple in a /reserved-memory child
+node, logging:
+
+  Reserved memory: node 'pe-atu-shadow@fc00000' has 6 <base size> entries, only the first is used
+
+Because pe-atu-shadow@fc00000 listed all 6 Taroko PE0/PE1 CP3 ATU shadow
+windows in a single reg property, kernels with 7b9f263909a5 (Linux 7.x)
+only mark 0x0fc00000..0x0fc0ffff as no-map and leave 0x10000000,
+0x11000000, 0x12000000, 0x13000000, and 0x1fc00000 in the buddy
+allocator. Any WFO RX/TX sk_buff DMA address landing in
+0x10000000..0x100fffff or 0x13000000..0x130fffff is intercepted by the
+PE ATU (NI/QM or DMA LSO MMIO aperture) and triggers immediate AXI Data
+Bus Errors (Cause=0800001c, BadVAddr=b0xxxxxx/b3xxxxxx).
+
+Split pe-atu-shadow@fc00000 into 6 DT-spec-compliant single-reg no-map
+child nodes across all Taurus board DTS/DTSI files, and add the same
+6 nodes to rtl9617c-pt1500.dtsi (512 MiB DDR, wired PE0/PE1 offload).
+This preserves identical behavior on Linux 6.12 while fixing Linux 7.x
+and Devicetree reserved-memory schema compliance.
+
+Signed-off-by: Open ONU <openonu@hotmail.com>
+---
+ target/linux/taurus/dts/rtl9617c-pt1500.dtsi  | 30 ++++++++++++++++
+ .../linux/taurus/dts/rtl9617c-pt1570-h10.dtsi | 31 ++++++++++++----
+ .../taurus/dts/rtl9617c-pt1570-r10-4ge.dts    | 35 +++++++++++++++----
+ .../dts/rtl9617c-tianyi-tyfca1-2p5g.dts       | 31 ++++++++++++----
+ .../dts/rtl9617c-tianyi-tyfza1-2p5g-asic.dts  | 31 ++++++++++++----
+ .../dts/rtl9617c-tianyi-tyfza1-2p5g.dts       | 31 ++++++++++++----
+ .../dts/rtl9617c-tianyi-tyfza1-4ge-asic.dts   | 31 ++++++++++++----
+ .../taurus/dts/rtl9617c-tianyi-tyfza1-4ge.dts | 31 ++++++++++++----
+ 8 files changed, 202 insertions(+), 49 deletions(-)
+
+diff --git a/target/linux/taurus/dts/rtl9617c-pt1500.dtsi b/target/linux/taurus/dts/rtl9617c-pt1500.dtsi
+index 424a762..fa21523 100644
+--- a/target/linux/taurus/dts/rtl9617c-pt1500.dtsi
++++ b/target/linux/taurus/dts/rtl9617c-pt1500.dtsi
+@@ -50,6 +50,36 @@
+ 			reg = <0 0x0ffc0000 0 0x40000>;
+ 			no-map;
+ 		};
++		/*
++		 * PE0/PE1 ATU windows shadow these physical DDR regions with PE
++		 * firmware and NI/PCIe/DMA MMIO. Keep Linux skb/DMA pools out.
++		 * Each region must be its own child node because Linux 6.13+/7.x
++		 * __reserved_mem_reserve_reg() only honors the first reg entry.
++		 */
++		pe-atu-imem@fc00000 {
++			reg = <0 0x0fc00000 0 0x00010000>;
++			no-map;
++		};
++		pe-atu-ni@10000000 {
++			reg = <0 0x10000000 0 0x00100000>;
++			no-map;
++		};
++		pe-atu-radio0@11000000 {
++			reg = <0 0x11000000 0 0x00100000>;
++			no-map;
++		};
++		pe-atu-radio1@12000000 {
++			reg = <0 0x12000000 0 0x00100000>;
++			no-map;
++		};
++		pe-atu-dmalso@13000000 {
++			reg = <0 0x13000000 0 0x00100000>;
++			no-map;
++		};
++		pe-atu-boot@1fc00000 {
++			reg = <0 0x1fc00000 0 0x00010000>;
++			no-map;
++		};
+ 	};
+ 
+ 	pt1500_leds: leds {
+diff --git a/target/linux/taurus/dts/rtl9617c-pt1570-h10.dtsi b/target/linux/taurus/dts/rtl9617c-pt1570-h10.dtsi
+index 593383d..c5c53e3 100644
+--- a/target/linux/taurus/dts/rtl9617c-pt1570-h10.dtsi
++++ b/target/linux/taurus/dts/rtl9617c-pt1570-h10.dtsi
+@@ -53,14 +53,31 @@
+ 		/*
+ 		 * PE0/PE1 ATU windows shadow these physical DDR regions with PE
+ 		 * firmware and NI/PCIe/DMA MMIO. Keep Linux skb/DMA pools out.
++		 * Each region must be its own child node because Linux 6.13+/7.x
++		 * __reserved_mem_reserve_reg() only honors the first reg entry.
+ 		 */
+-		pe-atu-shadow@fc00000 {
+-			reg = <0 0x0fc00000 0 0x00010000>,
+-			      <0 0x10000000 0 0x00100000>,
+-			      <0 0x11000000 0 0x00100000>,
+-			      <0 0x12000000 0 0x00100000>,
+-			      <0 0x13000000 0 0x00100000>,
+-			      <0 0x1fc00000 0 0x00010000>;
++		pe-atu-imem@fc00000 {
++			reg = <0 0x0fc00000 0 0x00010000>;
++			no-map;
++		};
++		pe-atu-ni@10000000 {
++			reg = <0 0x10000000 0 0x00100000>;
++			no-map;
++		};
++		pe-atu-radio0@11000000 {
++			reg = <0 0x11000000 0 0x00100000>;
++			no-map;
++		};
++		pe-atu-radio1@12000000 {
++			reg = <0 0x12000000 0 0x00100000>;
++			no-map;
++		};
++		pe-atu-dmalso@13000000 {
++			reg = <0 0x13000000 0 0x00100000>;
++			no-map;
++		};
++		pe-atu-boot@1fc00000 {
++			reg = <0 0x1fc00000 0 0x00010000>;
+ 			no-map;
+ 		};
+ 	};
+diff --git a/target/linux/taurus/dts/rtl9617c-pt1570-r10-4ge.dts b/target/linux/taurus/dts/rtl9617c-pt1570-r10-4ge.dts
+index 558587e..e9d9637 100644
+--- a/target/linux/taurus/dts/rtl9617c-pt1570-r10-4ge.dts
++++ b/target/linux/taurus/dts/rtl9617c-pt1570-r10-4ge.dts
+@@ -55,13 +55,34 @@
+ 			reg = <0 0x0ffc0000 0 0x40000>;
+ 			no-map;
+ 		};
+-		pe-atu-shadow@fc00000 {
+-			reg = <0 0x0fc00000 0 0x00010000>,
+-			      <0 0x10000000 0 0x00100000>,
+-			      <0 0x11000000 0 0x00100000>,
+-			      <0 0x12000000 0 0x00100000>,
+-			      <0 0x13000000 0 0x00100000>,
+-			      <0 0x1fc00000 0 0x00010000>;
++		/*
++		 * PE0/PE1 ATU windows shadow these physical DDR regions with PE
++		 * firmware and NI/PCIe/DMA MMIO. Keep Linux skb/DMA pools out.
++		 * Each region must be its own child node because Linux 6.13+/7.x
++		 * __reserved_mem_reserve_reg() only honors the first reg entry.
++		 */
++		pe-atu-imem@fc00000 {
++			reg = <0 0x0fc00000 0 0x00010000>;
++			no-map;
++		};
++		pe-atu-ni@10000000 {
++			reg = <0 0x10000000 0 0x00100000>;
++			no-map;
++		};
++		pe-atu-radio0@11000000 {
++			reg = <0 0x11000000 0 0x00100000>;
++			no-map;
++		};
++		pe-atu-radio1@12000000 {
++			reg = <0 0x12000000 0 0x00100000>;
++			no-map;
++		};
++		pe-atu-dmalso@13000000 {
++			reg = <0 0x13000000 0 0x00100000>;
++			no-map;
++		};
++		pe-atu-boot@1fc00000 {
++			reg = <0 0x1fc00000 0 0x00010000>;
+ 			no-map;
+ 		};
+ 	};
+diff --git a/target/linux/taurus/dts/rtl9617c-tianyi-tyfca1-2p5g.dts b/target/linux/taurus/dts/rtl9617c-tianyi-tyfca1-2p5g.dts
+index 199294a..ddcb94d 100644
+--- a/target/linux/taurus/dts/rtl9617c-tianyi-tyfca1-2p5g.dts
++++ b/target/linux/taurus/dts/rtl9617c-tianyi-tyfca1-2p5g.dts
+@@ -78,14 +78,31 @@
+ 		/*
+ 		 * PE0/PE1 ATU windows shadow these physical DDR regions with PE
+ 		 * firmware and NI/PCIe/DMA MMIO. Keep Linux skb/DMA pools out.
++		 * Each region must be its own child node because Linux 6.13+/7.x
++		 * __reserved_mem_reserve_reg() only honors the first reg entry.
+ 		 */
+-		pe-atu-shadow@fc00000 {
+-			reg = <0 0x0fc00000 0 0x00010000>,
+-			      <0 0x10000000 0 0x00100000>,
+-			      <0 0x11000000 0 0x00100000>,
+-			      <0 0x12000000 0 0x00100000>,
+-			      <0 0x13000000 0 0x00100000>,
+-			      <0 0x1fc00000 0 0x00010000>;
++		pe-atu-imem@fc00000 {
++			reg = <0 0x0fc00000 0 0x00010000>;
++			no-map;
++		};
++		pe-atu-ni@10000000 {
++			reg = <0 0x10000000 0 0x00100000>;
++			no-map;
++		};
++		pe-atu-radio0@11000000 {
++			reg = <0 0x11000000 0 0x00100000>;
++			no-map;
++		};
++		pe-atu-radio1@12000000 {
++			reg = <0 0x12000000 0 0x00100000>;
++			no-map;
++		};
++		pe-atu-dmalso@13000000 {
++			reg = <0 0x13000000 0 0x00100000>;
++			no-map;
++		};
++		pe-atu-boot@1fc00000 {
++			reg = <0 0x1fc00000 0 0x00010000>;
+ 			no-map;
+ 		};
+ 	};
+diff --git a/target/linux/taurus/dts/rtl9617c-tianyi-tyfza1-2p5g-asic.dts b/target/linux/taurus/dts/rtl9617c-tianyi-tyfza1-2p5g-asic.dts
+index bc647b8..1ce2ef5 100644
+--- a/target/linux/taurus/dts/rtl9617c-tianyi-tyfza1-2p5g-asic.dts
++++ b/target/linux/taurus/dts/rtl9617c-tianyi-tyfza1-2p5g-asic.dts
+@@ -58,14 +58,31 @@
+ 		/*
+ 		 * PE0/PE1 ATU windows shadow these physical DDR regions with PE
+ 		 * firmware and NI/PCIe/DMA MMIO. Keep Linux skb/DMA pools out.
++		 * Each region must be its own child node because Linux 6.13+/7.x
++		 * __reserved_mem_reserve_reg() only honors the first reg entry.
+ 		 */
+-		pe-atu-shadow@fc00000 {
+-			reg = <0 0x0fc00000 0 0x00010000>,
+-			      <0 0x10000000 0 0x00100000>,
+-			      <0 0x11000000 0 0x00100000>,
+-			      <0 0x12000000 0 0x00100000>,
+-			      <0 0x13000000 0 0x00100000>,
+-			      <0 0x1fc00000 0 0x00010000>;
++		pe-atu-imem@fc00000 {
++			reg = <0 0x0fc00000 0 0x00010000>;
++			no-map;
++		};
++		pe-atu-ni@10000000 {
++			reg = <0 0x10000000 0 0x00100000>;
++			no-map;
++		};
++		pe-atu-radio0@11000000 {
++			reg = <0 0x11000000 0 0x00100000>;
++			no-map;
++		};
++		pe-atu-radio1@12000000 {
++			reg = <0 0x12000000 0 0x00100000>;
++			no-map;
++		};
++		pe-atu-dmalso@13000000 {
++			reg = <0 0x13000000 0 0x00100000>;
++			no-map;
++		};
++		pe-atu-boot@1fc00000 {
++			reg = <0 0x1fc00000 0 0x00010000>;
+ 			no-map;
+ 		};
+ 	};
+diff --git a/target/linux/taurus/dts/rtl9617c-tianyi-tyfza1-2p5g.dts b/target/linux/taurus/dts/rtl9617c-tianyi-tyfza1-2p5g.dts
+index df0cef7..2f891f8 100644
+--- a/target/linux/taurus/dts/rtl9617c-tianyi-tyfza1-2p5g.dts
++++ b/target/linux/taurus/dts/rtl9617c-tianyi-tyfza1-2p5g.dts
+@@ -58,14 +58,31 @@
+ 		/*
+ 		 * PE0/PE1 ATU windows shadow these physical DDR regions with PE
+ 		 * firmware and NI/PCIe/DMA MMIO. Keep Linux skb/DMA pools out.
++		 * Each region must be its own child node because Linux 6.13+/7.x
++		 * __reserved_mem_reserve_reg() only honors the first reg entry.
+ 		 */
+-		pe-atu-shadow@fc00000 {
+-			reg = <0 0x0fc00000 0 0x00010000>,
+-			      <0 0x10000000 0 0x00100000>,
+-			      <0 0x11000000 0 0x00100000>,
+-			      <0 0x12000000 0 0x00100000>,
+-			      <0 0x13000000 0 0x00100000>,
+-			      <0 0x1fc00000 0 0x00010000>;
++		pe-atu-imem@fc00000 {
++			reg = <0 0x0fc00000 0 0x00010000>;
++			no-map;
++		};
++		pe-atu-ni@10000000 {
++			reg = <0 0x10000000 0 0x00100000>;
++			no-map;
++		};
++		pe-atu-radio0@11000000 {
++			reg = <0 0x11000000 0 0x00100000>;
++			no-map;
++		};
++		pe-atu-radio1@12000000 {
++			reg = <0 0x12000000 0 0x00100000>;
++			no-map;
++		};
++		pe-atu-dmalso@13000000 {
++			reg = <0 0x13000000 0 0x00100000>;
++			no-map;
++		};
++		pe-atu-boot@1fc00000 {
++			reg = <0 0x1fc00000 0 0x00010000>;
+ 			no-map;
+ 		};
+ 	};
+diff --git a/target/linux/taurus/dts/rtl9617c-tianyi-tyfza1-4ge-asic.dts b/target/linux/taurus/dts/rtl9617c-tianyi-tyfza1-4ge-asic.dts
+index 377f5cc..4b84542 100644
+--- a/target/linux/taurus/dts/rtl9617c-tianyi-tyfza1-4ge-asic.dts
++++ b/target/linux/taurus/dts/rtl9617c-tianyi-tyfza1-4ge-asic.dts
+@@ -58,14 +58,31 @@
+ 		/*
+ 		 * PE0/PE1 ATU windows shadow these physical DDR regions with PE
+ 		 * firmware and NI/PCIe/DMA MMIO. Keep Linux skb/DMA pools out.
++		 * Each region must be its own child node because Linux 6.13+/7.x
++		 * __reserved_mem_reserve_reg() only honors the first reg entry.
+ 		 */
+-		pe-atu-shadow@fc00000 {
+-			reg = <0 0x0fc00000 0 0x00010000>,
+-			      <0 0x10000000 0 0x00100000>,
+-			      <0 0x11000000 0 0x00100000>,
+-			      <0 0x12000000 0 0x00100000>,
+-			      <0 0x13000000 0 0x00100000>,
+-			      <0 0x1fc00000 0 0x00010000>;
++		pe-atu-imem@fc00000 {
++			reg = <0 0x0fc00000 0 0x00010000>;
++			no-map;
++		};
++		pe-atu-ni@10000000 {
++			reg = <0 0x10000000 0 0x00100000>;
++			no-map;
++		};
++		pe-atu-radio0@11000000 {
++			reg = <0 0x11000000 0 0x00100000>;
++			no-map;
++		};
++		pe-atu-radio1@12000000 {
++			reg = <0 0x12000000 0 0x00100000>;
++			no-map;
++		};
++		pe-atu-dmalso@13000000 {
++			reg = <0 0x13000000 0 0x00100000>;
++			no-map;
++		};
++		pe-atu-boot@1fc00000 {
++			reg = <0 0x1fc00000 0 0x00010000>;
+ 			no-map;
+ 		};
+ 	};
+diff --git a/target/linux/taurus/dts/rtl9617c-tianyi-tyfza1-4ge.dts b/target/linux/taurus/dts/rtl9617c-tianyi-tyfza1-4ge.dts
+index 6b0838a..b14433a 100644
+--- a/target/linux/taurus/dts/rtl9617c-tianyi-tyfza1-4ge.dts
++++ b/target/linux/taurus/dts/rtl9617c-tianyi-tyfza1-4ge.dts
+@@ -58,14 +58,31 @@
+ 		/*
+ 		 * PE0/PE1 ATU windows shadow these physical DDR regions with PE
+ 		 * firmware and NI/PCIe/DMA MMIO. Keep Linux skb/DMA pools out.
++		 * Each region must be its own child node because Linux 6.13+/7.x
++		 * __reserved_mem_reserve_reg() only honors the first reg entry.
+ 		 */
+-		pe-atu-shadow@fc00000 {
+-			reg = <0 0x0fc00000 0 0x00010000>,
+-			      <0 0x10000000 0 0x00100000>,
+-			      <0 0x11000000 0 0x00100000>,
+-			      <0 0x12000000 0 0x00100000>,
+-			      <0 0x13000000 0 0x00100000>,
+-			      <0 0x1fc00000 0 0x00010000>;
++		pe-atu-imem@fc00000 {
++			reg = <0 0x0fc00000 0 0x00010000>;
++			no-map;
++		};
++		pe-atu-ni@10000000 {
++			reg = <0 0x10000000 0 0x00100000>;
++			no-map;
++		};
++		pe-atu-radio0@11000000 {
++			reg = <0 0x11000000 0 0x00100000>;
++			no-map;
++		};
++		pe-atu-radio1@12000000 {
++			reg = <0 0x12000000 0 0x00100000>;
++			no-map;
++		};
++		pe-atu-dmalso@13000000 {
++			reg = <0 0x13000000 0 0x00100000>;
++			no-map;
++		};
++		pe-atu-boot@1fc00000 {
++			reg = <0 0x1fc00000 0 0x00010000>;
+ 			no-map;
+ 		};
+ 	};
+-- 
+2.56.1
+

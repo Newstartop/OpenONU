@@ -1,0 +1,137 @@
+From d70e24449f31f3ec663ff4d99bc0a6e71c496020 Mon Sep 17 00:00:00 2001
+From: Open ONU <openonu@hotmail.com>
+Date: Wed, 30 Dec 2026 03:37:54 +0000
+Subject: [PATCH] wfo: fix NI -EBUSY leak after faulted PE recovery and guard
+ ATU-shadowed DMA
+
+Two related issues surfaced when a PE0/PE1 Data Bus Error aborted
+wfo_attach() during recovery:
+
+1. Permanent NI -EBUSY (-16) leak across recovery rollback:
+   When wfo_attach() fails after wfo_ni_prepare() has attached the NI
+   radio slot (ni->wifi_radio[slot].active = true), wfo_cleanup() sees
+   rx_stop_err = -EIO (-5) and correctly defers
+   rtl9617c_ni_wifi_radio_detach() to avoid live DMA UAF, but clears
+   pe->ni_active = false anyway. Immediately afterwards,
+   rtl9617c_wfo_recover_backend() runs halt_all_cores() (halting both
+   PE cores in reset) and calls wfo_halt_and_reclaim() ->
+   wfo_ni_release(), which returns early on 'if (!pe->ni_active)' and
+   never detaches NI. Every subsequent recovery attempt then fails
+   rtl9617c_ni_wifi_radio_attach() with -EBUSY (-16) until reboot.
+
+   Track deferred NI teardown with pe->ni_retained so wfo_ni_release()
+   (called from wfo_halt_and_reclaim() after halt_all_cores(), and from
+   wfo_free_radio() once both PE slots are quiesced) cleanly detaches
+   the retained NI radio slot and reclaims in-flight EQ chains.
+
+2. Defense-in-depth ATU shadow check in wfo_dma_in_kseg1():
+   pe-core.c already excludes the 6 Taroko CP3 ATU shadow apertures
+   (0x0fc00000, 0x10000000..0x13000000, 0x1fc00000) via
+   pe_probe_dma_overlaps_atu(), while wfo_dma_in_kseg1() only checked
+   end <= 0x20000000. On kernels >= 7.2 where Linux commit 7b9f263909a5
+   ('of: reserved_mem: only support one <base size> entry in reg
+   property') ignores entries 1..5 of a multi-reg pe-atu-shadow node,
+   WFO coherent and RX sk_buff DMA allocations can land inside an ATU
+   MMIO window and trigger immediate AXI Data Bus Errors. Share
+   pe_probe_dma_overlaps_atu() within rtl9617c-wfo.ko and enforce it in
+   wfo_dma_in_kseg1().
+
+Signed-off-by: Open ONU <openonu@hotmail.com>
+---
+ include/linux/rtl9617c/pe_probe.h |  1 +
+ kmod/pe-core.c                    |  2 +-
+ kmod/wfo.c                        | 18 ++++++++++++++----
+ 3 files changed, 16 insertions(+), 5 deletions(-)
+
+diff --git a/include/linux/rtl9617c/pe_probe.h b/include/linux/rtl9617c/pe_probe.h
+index 870058c..c53d771 100644
+--- a/include/linux/rtl9617c/pe_probe.h
++++ b/include/linux/rtl9617c/pe_probe.h
+@@ -71,6 +71,7 @@ struct pe_probe {
+ 	unsigned int slot, core;
+ };
+ 
++bool pe_probe_dma_overlaps_atu(u64 start, u64 end);
+ int pe_probe_alloc(struct pe_probe *pe, unsigned int slot, unsigned int core);
+ int pe_probe_set_bar(struct pe_probe *pe, u32 bar2_phys);
+ int pe_probe_prepare(struct pe_probe *pe);
+diff --git a/kmod/pe-core.c b/kmod/pe-core.c
+index 57fc2fa..6e9b2ed 100644
+--- a/kmod/pe-core.c
++++ b/kmod/pe-core.c
+@@ -453,7 +453,7 @@ static void pe_probe_core_free(struct pe_probe *pe)
+ 		iounmap(pe->reset);
+ }
+ 
+-static bool pe_probe_dma_overlaps_atu(u64 start, u64 end)
++bool pe_probe_dma_overlaps_atu(u64 start, u64 end)
+ {
+ 	static const struct {
+ 		u64 base;
+diff --git a/kmod/wfo.c b/kmod/wfo.c
+index 0160b67..e9781a0 100644
+--- a/kmod/wfo.c
++++ b/kmod/wfo.c
+@@ -569,6 +569,7 @@ struct wfo_pe {
+ 	struct device *ni_dev;
+ 	struct wfo_pe_ni_info ni_info;
+ 	bool ni_active;
++	bool ni_retained;
+ 	bool ni_reset_registered;
+ 	bool uplink_armed;
+ 	bool dma_resetting;
+@@ -1538,7 +1539,8 @@ static bool wfo_dma_in_kseg1(dma_addr_t dma, size_t len)
+ {
+ 	u64 end = (u64)dma + len;
+ 
+-	return end >= (u64)dma && end <= 0x20000000ULL;
++	return end >= (u64)dma && end <= 0x20000000ULL &&
++	       !pe_probe_dma_overlaps_atu(dma, end);
+ }
+ 
+ static void wfo_peer_netdev_set(struct wfo_pe *pe, unsigned int macid,
+@@ -2653,7 +2655,7 @@ static void wfo_ni_release(struct wfo_pe *pe, bool tx_cache_flushed)
+ {
+ #if IS_ENABLED(CONFIG_RTL9617C_WIFI)
+ 	wfo_ni_unregister_reset(pe);
+-	if (!pe->ni_active)
++	if (!pe->ni_active && !pe->ni_retained)
+ 		return;
+ 	if (pe->tx.memory) {
+ 		pe_tx_mb_write(pe, 96, 0);
+@@ -2671,6 +2673,7 @@ static void wfo_ni_release(struct wfo_pe *pe, bool tx_cache_flushed)
+ 	wfo_ni_reclaim_buffers(pe, tx_cache_flushed);
+ #endif
+ 	pe->ni_active = false;
++	pe->ni_retained = false;
+ 	pe->uplink_armed = false;
+ 	pe->uplink_default_wifi_id = 0;
+ #endif
+@@ -7529,6 +7532,8 @@ static void wfo_cleanup(struct wfo_pe *pe, bool restore_host, bool wake_queues,
+ 		dev_err(pe->host_dma_dev,
+ 			"wfo radio%u PE still active (rx=%d tx=%d); retaining NI uplink DMA to avoid live DMA UAF\n",
+ 			pe->slot, rx_stop_err, tx_stop_err);
++		if (pe->ni_active)
++			pe->ni_retained = true;
+ 		pe->ni_active = false;
+ 		pe->uplink_armed = false;
+ 		pe->uplink_default_wifi_id = 0;
+@@ -8118,8 +8123,13 @@ static void wfo_free_radio(void *wfo_ctx)
+ 		pe->a4_sync_stopped = true;
+ 		spin_unlock_irqrestore(&pe->lock, flags);
+ 		wfo_mc_unregister(pe);
+-		pe_probe_quiesce_for_free(&pe->rx);
+-		pe_probe_quiesce_for_free(&pe->tx);
++		{
++			bool rx_stopped = pe_probe_quiesce_for_free(&pe->rx);
++			bool tx_stopped = pe_probe_quiesce_for_free(&pe->tx);
++
++			if (pe->ni_retained && rx_stopped && tx_stopped)
++				wfo_ni_release(pe, false);
++		}
+ 		wfo_rx_ingress_restore(pe);
+ 	}
+ 	cancel_work_sync(&pe->a4_sync_work);
+-- 
+2.56.1
+
