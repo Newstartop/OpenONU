@@ -130,7 +130,7 @@ index e5cc5ba..c5871a0 100644
  	if (np->mcast) {
  		int mcast_ret = zx279133_mcast_reap_locked(np->mcast,
  							   eth->hardware_prepared);
-@@ -4846,33 +4844,6 @@ u8 zte_nppt_qos_default_qmask(struct zte_nppt *np)
+@@ -4846,33 +4844,12 @@ u8 zte_nppt_qos_default_qmask(struct zte_nppt *np)
  }
  EXPORT_SYMBOL_GPL(zte_nppt_qos_default_qmask);
  
@@ -155,12 +155,12 @@ index e5cc5ba..c5871a0 100644
 -}
 -EXPORT_SYMBOL_GPL(zte_nppt_seddr_flow_qos_sync);
 -
--u64 zte_nppt_seddr_port_hits(struct zte_nppt *np)
--{
--	return np && np->eth ? atomic64_read(&np->eth->rx_sqm_port_hints) : 0ULL;
--}
--EXPORT_SYMBOL_GPL(zte_nppt_seddr_port_hits);
--
+ u64 zte_nppt_seddr_port_hits(struct zte_nppt *np)
+ {
+ 	return np && np->eth ? atomic64_read(&np->eth->rx_sqm_port_hints) : 0ULL;
+ }
+ EXPORT_SYMBOL_GPL(zte_nppt_seddr_port_hits);
+ 
  bool zte_nppt_wan_mac_admitted(struct zte_nppt *np, const u8 *mac)
  {
  	return np && np->eth ? zx279133_wan_mac_admitted(np->eth, mac) : false;
@@ -278,8 +278,7 @@ index 1edc84f..90ee745 100644
  {
  	struct zte_nppt *np = READ_ONCE(zx279133_sqm_active_np);
  
--	return np ? zte_nppt_seddr_port_hits(np) : 0ULL;
-+	return np && np->eth ? atomic64_read(&np->eth->rx_sqm_port_hints) : 0ULL;
+ 	return np ? zte_nppt_seddr_port_hits(np) : 0ULL;
  }
  
  static const struct nf_sqm_hw_accel_ops zx279133_sqm_hw_ops = {
@@ -351,7 +350,7 @@ diff --git a/include/linux/zte_nppt_offload.h b/include/linux/zte_nppt_offload.h
 index 9d66eac..a19e703 100644
 --- a/include/linux/zte_nppt_offload.h
 +++ b/include/linux/zte_nppt_offload.h
-@@ -193,11 +193,6 @@ void zte_nppt_host_watch(struct zte_nppt *np, u8 slot, const u8 *mac);
+@@ -193,11 +193,7 @@ void zte_nppt_host_watch(struct zte_nppt *np, u8 slot, const u8 *mac);
  bool zte_nppt_sqm_enabled(struct zte_nppt *np);
  bool zte_nppt_qos_split_enabled(struct zte_nppt *np);
  u8 zte_nppt_qos_default_qmask(struct zte_nppt *np);
@@ -359,7 +358,7 @@ index 9d66eac..a19e703 100644
 -void zte_nppt_seddr_port_hint_set(struct zte_nppt *np, u16 dport, u8 hint);
 -void zte_nppt_seddr_flow_qos_sync(struct zte_nppt *np, u16 slot,
 -				  u8 queue, u16 plcr_id, bool valid);
--u64 zte_nppt_seddr_port_hits(struct zte_nppt *np);
+ u64 zte_nppt_seddr_port_hits(struct zte_nppt *np);
  bool zte_nppt_wan_mac_admitted(struct zte_nppt *np, const u8 *mac);
  
  struct zte_npu_qos_status;
