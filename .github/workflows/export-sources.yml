@@ -133,6 +133,10 @@ jobs:
           for f in include/uapi/linux/zte_npu_ctl.h include/uapi/linux/zte_pon.h include/uapi/linux/zte_seddr.h; do
             [ -f "$LINUX_DIR/$f" ] && cp -a "$LINUX_DIR/$f" export/linux-tree/include/uapi/linux/
           done
+          # Ops/struct header: nf_sqm_hw_accel_ops + snap_kreq live here (317)
+          mkdir -p export/linux-tree/include/net/netfilter
+          [ -f "$LINUX_DIR/include/net/netfilter/nf_flow_table.h" ] && cp -a "$LINUX_DIR/include/net/netfilter/nf_flow_table.h" export/linux-tree/include/net/netfilter/
+
           # Netfilter flowtable subtree (317 flowtable helpers live here)
           mkdir -p export/linux-tree/net/netfilter
           if [ -d "$LINUX_DIR/net/netfilter" ]; then
