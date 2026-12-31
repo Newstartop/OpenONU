@@ -1,0 +1,149 @@
+name: Export G7615 baseline kernel sources (probe for 902 patch baseline)
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: g7615-export-sources
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  export:
+    name: Export baseline ZTE kernel sources
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Checkout baseline commit and apply ordered step scripts
+        run: |
+          mkdir -p /tmp/g7615-steps
+          cp -a .g7615-build/steps/. /tmp/g7615-steps/
+          cp .g7615-build/assertions.sh /tmp/g7615-assertions.sh 2>/dev/null || true
+          ls -l /tmp/g7615-steps/
+          for f in /tmp/g7615-steps/*.sh; do [ -f "$f" ] || { echo "NO STEP SCRIPTS FOUND"; exit 1; }; done
+          BASE="$(cat .g7615-build/base.txt | tr -d '[:space:]')"
+          echo "BASE=$BASE"
+          echo "BASE=$BASE" >> "$GITHUB_ENV"
+          git checkout --detach "$BASE"
+          git log -1 --format='%H %s'
+          for s in $(ls -1 /tmp/g7615-steps/*.sh | sort); do
+            echo "=== APPLY STEP: $(basename "$s") ==="
+            bash "$s"
+          done
+          [ -f /tmp/g7615-assertions.sh ] && bash /tmp/g7615-assertions.sh || true
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential clang llvm lld dwarves flex bison g++ gawk gettext git \
+            libncurses-dev libssl-dev libelf-dev libdw-dev libzstd-dev zlib1g-dev \
+            python3-dev python3-setuptools python3-pyelftools swig rsync unzip \
+            wget curl file time xsltproc zstd xz-utils cmake ninja-build pkg-config \
+            cpio bc kmod libgnutls28-dev uuid-dev device-tree-compiler u-boot-tools
+          clang --version
+
+      - name: Feeds
+        run: |
+          ./scripts/feeds update -a
+          python3 scripts/patch-feeds.py --strict
+          ./scripts/feeds update -i
+          ./scripts/feeds install -a
+
+      - name: Configure single G7615 profile
+        run: |
+          {
+            echo "CONFIG_TARGET_zte=y"
+            echo "CONFIG_TARGET_zte_zx279133=y"
+            echo "CONFIG_TARGET_MULTI_PROFILE=y"
+            echo "CONFIG_TARGET_PER_DEVICE_ROOTFS=y"
+            echo "CONFIG_TARGET_DEVICE_zte_zx279133_DEVICE_zte_g7615=y"
+            echo 'CONFIG_TARGET_DEVICE_PACKAGES_zte_zx279133_DEVICE_zte_g7615=""'
+            cat configs/zte.config
+            echo "CONFIG_PACKAGE_tailscale=y"
+          } > .config
+          make defconfig
+          grep -q '^CONFIG_LINUX_7_4=y$' .config
+          grep -q '^CONFIG_TARGET_DEVICE_zte_zx279133_DEVICE_zte_g7615=y$' .config
+          grep -q '^CONFIG_PACKAGE_kmod-zte-npu=y$' .config
+          grep -q '^CONFIG_PACKAGE_kmod-mt7915e=m$' .config
+          echo "CONFIG OK"
+
+      - name: Restore dl cache
+        id: cache-dl
+        uses: actions/cache/restore@v4
+        with:
+          path: dl
+          key: g7615-dl-v1
+
+      - name: Restore host tool cache
+        id: cache-host
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            staging_dir/host
+            staging_dir/hostpkg
+          key: g7615-toolchain-v1-
+          restore-keys: |
+            g7615-toolchain-v1-
+
+      - name: Download kernel sources
+        run: |
+          make download -j8 || make download -j1 V=s
+          find dl -size -1024c -exec ls -l {} \;
+
+      - name: Prepare kernel tree (apply target/linux patches)
+        run: |
+          make target/linux/prepare V=s
+
+      - name: Locate LINUX_DIR and stage zte sources
+        run: |
+          LINUX_DIR="$(find build_dir -maxdepth 3 -type d -name 'linux-*' | head -1)"
+          echo "LINUX_DIR=$LINUX_DIR" | tee export_meta.txt
+          if [ -z "$LINUX_DIR" ] || [ ! -d "$LINUX_DIR" ]; then
+            echo "LINUX_DIR not found"; find build_dir -maxdepth 3 -type d | head -50; exit 1
+          fi
+          echo "--- LINUX_DIR top level ---"
+          ls -1 "$LINUX_DIR" | head -40
+
+          mkdir -p export/linux-tree
+          # ZTE ethernet driver subtree (Makefile + all .c/.h)
+          mkdir -p export/linux-tree/drivers/net/ethernet/zte
+          if [ -d "$LINUX_DIR/drivers/net/ethernet/zte" ]; then
+            cp -a "$LINUX_DIR/drivers/net/ethernet/zte/." export/linux-tree/drivers/net/ethernet/zte/
+          else
+            echo "WARN: drivers/net/ethernet/zte missing; fallback list:"; find "$LINUX_DIR/drivers/net/ethernet" -maxdepth 2 -type d 2>/dev/null
+          fi
+          # ZTE-related exported headers
+          mkdir -p export/linux-tree/include/linux export/linux-tree/include/uapi/linux export/linux-tree/include/linux/soc/zte
+          for f in include/linux/zte_nppt_offload.h include/linux/zte_nppt_woe.h include/linux/zte_nppt_native.h include/linux/zte_woe.h; do
+            [ -f "$LINUX_DIR/$f" ] && cp -a "$LINUX_DIR/$f" export/linux-tree/include/linux/
+          done
+          [ -f "$LINUX_DIR/include/linux/soc/zte/zx279133-bootinfo.h" ] && cp -a "$LINUX_DIR/include/linux/soc/zte/zx279133-bootinfo.h" export/linux-tree/include/linux/soc/zte/
+          for f in include/uapi/linux/zte_npu_ctl.h include/uapi/linux/zte_pon.h include/uapi/linux/zte_seddr.h; do
+            [ -f "$LINUX_DIR/$f" ] && cp -a "$LINUX_DIR/$f" export/linux-tree/include/uapi/linux/
+          done
+          # Netfilter flowtable subtree (317 flowtable helpers live here)
+          mkdir -p export/linux-tree/net/netfilter
+          cp -a "$LINUX_DIR/net/netfilter/." export/linux-tree/net/netfilter/
+          # Patch manifest applied on top of baseline
+          mkdir -p export/patches
+          cp -a target/linux/zte/patches-7.4/. export/patches/ 2>/dev/null || true
+
+          echo "--- staged tree sizes ---"
+          du -sh export/linux-tree export/patches 2>/dev/null
+          find export/linux-tree -type f | wc -l
+          cat export_meta.txt
+
+      - name: Upload baseline sources artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: g7615-baseline-linux-sources
+          path: export/
+          retention-days: 30
