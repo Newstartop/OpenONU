@@ -104,13 +104,17 @@ jobs:
 
       - name: Locate LINUX_DIR and stage zte sources
         run: |
-          LINUX_DIR="$(find build_dir -maxdepth 3 -type d -name 'linux-*' | head -1)"
+          LINUX_DIR="$(find build_dir -maxdepth 4 -type d -name 'linux-7.4' | head -1)"
           echo "LINUX_DIR=$LINUX_DIR" | tee export_meta.txt
           if [ -z "$LINUX_DIR" ] || [ ! -d "$LINUX_DIR" ]; then
-            echo "LINUX_DIR not found"; find build_dir -maxdepth 3 -type d | head -50; exit 1
+            echo "LINUX_DIR not found"; find build_dir -maxdepth 4 -type d -name 'linux-*' | head -50; exit 1
           fi
           echo "--- LINUX_DIR top level ---"
           ls -1 "$LINUX_DIR" | head -40
+          echo "--- ethernet listing ---"
+          ls -1 "$LINUX_DIR/drivers/net/ethernet" 2>/dev/null
+          echo "--- zte driver files ---"
+          ls -1 "$LINUX_DIR/drivers/net/ethernet/zte" 2>/dev/null | head -50
 
           mkdir -p export/linux-tree
           # ZTE ethernet driver subtree (Makefile + all .c/.h)
@@ -118,7 +122,7 @@ jobs:
           if [ -d "$LINUX_DIR/drivers/net/ethernet/zte" ]; then
             cp -a "$LINUX_DIR/drivers/net/ethernet/zte/." export/linux-tree/drivers/net/ethernet/zte/
           else
-            echo "WARN: drivers/net/ethernet/zte missing; fallback list:"; find "$LINUX_DIR/drivers/net/ethernet" -maxdepth 2 -type d 2>/dev/null
+            echo "WARN: drivers/net/ethernet/zte missing"
           fi
           # ZTE-related exported headers
           mkdir -p export/linux-tree/include/linux export/linux-tree/include/uapi/linux export/linux-tree/include/linux/soc/zte
@@ -131,7 +135,11 @@ jobs:
           done
           # Netfilter flowtable subtree (317 flowtable helpers live here)
           mkdir -p export/linux-tree/net/netfilter
-          cp -a "$LINUX_DIR/net/netfilter/." export/linux-tree/net/netfilter/
+          if [ -d "$LINUX_DIR/net/netfilter" ]; then
+            cp -a "$LINUX_DIR/net/netfilter/." export/linux-tree/net/netfilter/
+          else
+            echo "WARN: net/netfilter missing"
+          fi
           # Patch manifest applied on top of baseline
           mkdir -p export/patches
           cp -a target/linux/zte/patches-7.4/. export/patches/ 2>/dev/null || true
