@@ -55,6 +55,7 @@ define Package/zte-pon-tools/install
 	$(INSTALL_BIN) ./files/99-zte-onu-network $(1)/etc/uci-defaults/99-zte-onu-network
 	$(INSTALL_DATA) ./files/85_zte_pon_optical_gate $(1)/lib/preinit/85_zte_pon_optical_gate
 	$(INSTALL_DATA) ./files/99_09_zte_onu_diag $(1)/lib/preinit/99_09_zte_onu_diag
+	$(INSTALL_DATA) ./files/99_11_zte_diag_pstore $(1)/lib/preinit/99_11_zte_diag_pstore
 	$(INSTALL_BIN) ./files/zte-onu-diag $(1)/usr/bin/zte-onu-diag
 	$(INSTALL_BIN) ./files/zte-pon-debug $(1)/usr/sbin/zte-pon-debug
 	$(INSTALL_BIN) ./files/zte-onu-bridge-test $(1)/usr/sbin/zte-onu-bridge-test
