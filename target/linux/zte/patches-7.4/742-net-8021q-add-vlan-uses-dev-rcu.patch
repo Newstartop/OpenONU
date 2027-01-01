@@ -1,0 +1,62 @@
+From: OpenONU stability patch <openonu@localhost>
+Subject: [PATCH] net: 8021q: add RCU-safe vlan_uses_dev_rcu helper
+
+The ZX279133 host-manager FDB notifier runs from the NAPI/switchdev
+atomic path and calls vlan_uses_dev(), which asserts RTNL and triggers
+"RTNL: assertion failed at net/8021q/vlan_core.c" on every learned FDB
+event (seen on OpenONU R27 r0-3748e96 G7615 boot).
+
+Add a small RCU-safe read-only helper so atomic callers can query
+whether a real device has any 802.1Q uppers without taking RTNL.
+
+diff --git a/net/8021q/vlan_core.c b/net/8021q/vlan_core.c
+index 1fc6ebd..69ca014 100644
+--- a/net/8021q/vlan_core.c
+@@ -461,6 +461,24 @@ bool vlan_uses_dev(const struct net_device *dev)
+ }
+ EXPORT_SYMBOL(vlan_uses_dev);
+ 
++/**
++ * vlan_uses_dev_rcu - check whether @dev has any 802.1Q VLAN upper
++ * @dev: real network device
++ *
++ * RCU-safe variant of vlan_uses_dev() for softirq/atomic callers that
++ * cannot take RTNL.  The caller must hold rcu_read_lock().
++ */
++bool vlan_uses_dev_rcu(const struct net_device *dev)
++{
++	struct vlan_info *vlan_info;
++
++	vlan_info = rcu_dereference(dev->vlan_info);
++	if (!vlan_info)
++		return false;
++	return READ_ONCE(vlan_info->grp.nr_vlan_devs) != 0;
++}
++EXPORT_SYMBOL(vlan_uses_dev_rcu);
++
+ static struct sk_buff *vlan_gro_receive(struct list_head *head,
+ 					struct sk_buff *skb)
+ {
+diff --git a/include/linux/if_vlan.h b/include/linux/if_vlan.h
+index c0cfb87..e7952ed 100644
+--- a/include/linux/if_vlan.h
+@@ -244,6 +244,7 @@ extern void vlan_vids_del_by_dev(struct net_device *dev,
+ 				 const struct net_device *by_dev);
+ 
+ extern bool vlan_uses_dev(const struct net_device *dev);
++extern bool vlan_uses_dev_rcu(const struct net_device *dev);
+ 
+ #else
+ static inline bool is_vlan_dev(const struct net_device *dev)
+@@ -319,6 +320,11 @@ static inline bool vlan_uses_dev(const struct net_device *dev)
+ {
+ 	return false;
+ }
++
++static inline bool vlan_uses_dev_rcu(const struct net_device *dev)
++{
++	return false;
++}
+ #endif
+ 
+ /**
