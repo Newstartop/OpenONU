@@ -1,0 +1,94 @@
+From: OpenONU stability patch <openonu@localhost>
+Subject: [PATCH] mm: add VMA fork/unmap sanity diagnostics for G7615 crash
+
+Temporary diagnostic patch to catch corrupted/stale VMA entries in
+dup_mmap() and unmap_vmas() before dereferencing them.
+
+diff --git a/mm/mmap.c b/mm/mmap.c
+--- a/mm/mmap.c
++++ b/mm/mmap.c
+@@ -1787,7 +1787,13 @@
+ 		 * Link the vma into the MT. After using __mt_dup(), memory
+ 		 * allocation is not necessary here, so it cannot fail.
+ 		 */
+-		vma_iter_bulk_store(&vmi, tmp);
++		retval = vma_iter_bulk_store(&vmi, tmp);
++		if (unlikely(retval)) {
++			pr_err("DUPMMAP_STORE_FAIL comm=%s pid=%d vma=%px range=%lx-%lx mm=%px oldmm=%px mpnt=%px\n",
++			       current->comm, current->pid, tmp, tmp->vm_start,
++			       tmp->vm_end, mm, oldmm, mpnt);
++			BUG();
++		}
+ 
+ 		mm->map_count++;
+ 
+@@ -1818,6 +1824,34 @@
+ 		}
+ 	}
+ 	/* a new mm has just been created */
++	if (!retval) {
++		struct vm_area_struct *cv;
++		unsigned int vcnt = 0;
++		VMA_ITERATOR(cvi, mm, 0);
++
++		for_each_vma(cvi, cv) {
++			vcnt++;
++			if (unlikely(cv->vm_mm != mm ||
++				     cv->vm_start >= cv->vm_end)) {
++				pr_err("DUPMMAP_BAD_CHILD comm=%s pid=%d mm=%px oldmm=%px vma=%px vm_mm=%px start=%lx end=%lx flags=%llx file=%px mpnt=%px cnt=%u map_count=%u\n",
++				       current->comm, current->pid, mm, oldmm,
++				       cv, cv->vm_mm, cv->vm_start, cv->vm_end,
++				       (unsigned long long)cv->vm_flags,
++				       cv->vm_file, mpnt, vcnt, mm->map_count);
++				print_hex_dump(KERN_ERR, "dupbad: ",
++					       DUMP_PREFIX_OFFSET, 16, 8,
++					       cv, sizeof(*cv), false);
++				BUG();
++			}
++		}
++		vma_iter_free(&cvi);
++		if (unlikely(vcnt != mm->map_count)) {
++			pr_err("DUPMMAP_COUNT_MISMATCH comm=%s pid=%d mm=%px oldmm=%px tree=%u map_count=%u\n",
++			       current->comm, current->pid, mm, oldmm, vcnt,
++			       mm->map_count);
++			BUG();
++		}
++	}
+ 	retval = arch_dup_mmap(oldmm, mm);
+ loop_out:
+ 	vma_iter_free(&vmi);
+
+From: OpenONU stability patch <openonu@localhost>
+Subject: [PATCH] mm: add VMA sanity guard in unmap_vmas
+
+Temporary diagnostic patch to catch corrupted/stale VMA entries before
+hugetlb_zap_begin() dereferences vm_file.
+
+diff --git a/mm/memory.c b/mm/memory.c
+--- a/mm/memory.c
++++ b/mm/memory.c
+@@ -2285,8 +2285,22 @@
+ 				unmap->vma_start, unmap->vma_end);
+ 	mmu_notifier_invalidate_range_start(&range);
+ 	do {
+-		unsigned long start = max(vma->vm_start, unmap->vma_start);
+-		unsigned long end = min(vma->vm_end, unmap->vma_end);
++		unsigned long start, end;
++
++		if (unlikely(vma->vm_start >= vma->vm_end ||
++			     vma->vm_mm != tlb->mm)) {
++			pr_err("UNMAP_BAD_VMA comm=%s pid=%d vma=%px vm_mm=%px tlb_mm=%px start=%lx end=%lx flags=%llx file=%px map_count=%d\n",
++			       current->comm, current->pid, vma, vma->vm_mm,
++			       tlb->mm, vma->vm_start, vma->vm_end,
++			       (unsigned long long)vma->vm_flags, vma->vm_file,
++			       tlb->mm->map_count);
++			print_hex_dump(KERN_ERR, "badvma: ",
++				       DUMP_PREFIX_OFFSET, 16, 8,
++				       vma, sizeof(*vma), false);
++			BUG();
++		}
++		start = max(vma->vm_start, unmap->vma_start);
++		end = min(vma->vm_end, unmap->vma_end);
+ 
+ 		hugetlb_zap_begin(vma, &start, &end);
+ 		__zap_vma_range(tlb, vma, start, end, &details);
