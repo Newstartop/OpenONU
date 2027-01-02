@@ -1,0 +1,227 @@
+From: OpenONU stability patch <openonu@localhost>
+Subject: [PATCH] mm/slub: backport 7.5 sheaf __GFP_NOFAIL fixes for VMA/maple corruption
+
+Backport the upstream slab sheaf fixes merged for 7.5-rc1 that prevent
+kmem_cache_prefill_sheaf() from returning NULL to __GFP_NOFAIL callers:
+
+  a117967f17f0 mm/slab: drop __GFP_NOFAIL when refilling sheaves
+  b738e1b022e1 mm/slab: handle __GFP_NOFAIL better with prefilled sheaves
+  4eee01b17424 mm/slab: keep __GFP_NOFAIL in alloc_empty_sheaf()
+
+Missing the last fix lets maple-tree prefill fail despite __GFP_NOFAIL;
+the mmap() abort path then ignores the failure of mas_store_gfp() and
+frees VMAs that are still present in the maple tree, corrupting the
+process VMA tree (observed as stale vm_area_struct/maple entries causing
+hugetlb_unmap_range BUG and vma_prepare Oops on ZTE G7615).
+
+--- a/mm/slub.c
++++ b/mm/slub.c
+@@ -2869,7 +2869,8 @@
+ 	if (alloc_flags & SLAB_ALLOC_NO_RECURSE)
+ 		return NULL;
+ 
+-	gfp &= ~OBJCGS_CLEAR_MASK;
++	/* Keep __GFP_NOFAIL: kmem_cache_prefill_sheaf() has no fallback */
++	gfp &= ~OBJCGS_CLEAR_MASK | __GFP_NOFAIL;
+ 
+ 	return __alloc_empty_sheaf(s, gfp, alloc_flags, s->sheaf_capacity);
+ }
+@@ -2903,7 +2904,7 @@
+ 
+ static unsigned int
+ refill_objects(struct kmem_cache *s, void **p, gfp_t gfp, unsigned int min,
+-	       unsigned int max);
++	       unsigned int max, bool *pfmemalloc);
+ 
+ static int refill_sheaf(struct kmem_cache *s, struct slab_sheaf *sheaf,
+ 			 gfp_t gfp)
+@@ -2915,7 +2916,7 @@
+ 		return 0;
+ 
+ 	filled = refill_objects(s, &sheaf->objects[sheaf->size], gfp, to_fill,
+-				to_fill);
++				to_fill, &sheaf->pfmemalloc);
+ 
+ 	sheaf->size += filled;
+ 
+@@ -4802,13 +4803,23 @@
+ 	if (!allow_spin)
+ 		return NULL;
+ 
++	/*
++	 * We don't want refills to rely on __GFP_NOFAIL or memalloc reserves to
++	 * succeed, nor to warn on failure. Leave that to the fallback.
++	 *
++	 * Dropping __GFP_NOFAIL isn't enough to get there: without
++	 * __GFP_NORETRY, the page allocator keeps retrying small allocations.
++	 */
++	gfp &= ~__GFP_NOFAIL;
++	gfp |= __GFP_NOMEMALLOC | __GFP_NOWARN | __GFP_NORETRY;
++
+ 	if (!empty) {
+ 		empty = alloc_empty_sheaf(s, gfp, alloc_flags);
+ 		if (!empty)
+ 			return NULL;
+ 	}
+ 
+-	if (refill_sheaf(s, empty, gfp | __GFP_NOMEMALLOC | __GFP_NOWARN)) {
++	if (refill_sheaf(s, empty, gfp)) {
+ 		/*
+ 		 * we must be very low on memory so don't bother
+ 		 * with the barn
+@@ -5185,6 +5196,7 @@
+ static int __prefill_sheaf_pfmemalloc(struct kmem_cache *s,
+ 				      struct slab_sheaf *sheaf, gfp_t gfp)
+ {
++	bool memalloc_allowed = false;
+ 	gfp_t gfp_nomemalloc;
+ 	int ret;
+ 
+@@ -5192,20 +5204,23 @@
+ 		return 0;
+ 
+ 	gfp_nomemalloc = gfp | __GFP_NOMEMALLOC;
+-	if (gfp_pfmemalloc_allowed(gfp))
+-		gfp_nomemalloc |= __GFP_NOWARN;
++	if (gfp_pfmemalloc_allowed(gfp) || gfp & __GFP_NOFAIL) {
++		memalloc_allowed = true;
++		gfp_nomemalloc &= ~__GFP_NOFAIL;
++		gfp_nomemalloc |= __GFP_NORETRY | __GFP_NOWARN;
++	}
+ 
+ 	ret = refill_sheaf(s, sheaf, gfp_nomemalloc);
+ 
+-	if (likely(!ret || !gfp_pfmemalloc_allowed(gfp)))
++	if (likely(!ret || !memalloc_allowed))
+ 		return ret;
+ 
+ 	/*
+-	 * if we are allowed to, refill sheaf with pfmemalloc but then remember
+-	 * it for when it's returned
++	 * If we are allowed to, refill sheaf with pfmemalloc or __GFP_NOFAIL.
++	 * This will mark the sheaf as pfmemalloc if it gets refilled with at
++	 * least one object from a pfmemalloc slab.
+ 	 */
+ 	ret = refill_sheaf(s, sheaf, gfp);
+-	sheaf->pfmemalloc = true;
+ 
+ 	return ret;
+ }
+@@ -5334,11 +5349,17 @@
+ 	stat(s, SHEAF_RETURN_SLOW);
+ 
+ 	/*
++	 * If we end up refilling the sheaf, don't try too hard.
++	 */
++	gfp &= ~__GFP_NOFAIL;
++	gfp |= __GFP_NOMEMALLOC | __GFP_NORETRY | __GFP_NOWARN;
++
++	/*
+ 	 * If the barn has too many full sheaves or we fail to refill the sheaf,
+ 	 * simply flush and free it.
+ 	 */
+ 	if (!barn || data_race(barn->nr_full) >= MAX_FULL_SHEAVES ||
+-	    refill_sheaf(s, sheaf, gfp | __GFP_NOMEMALLOC | __GFP_NOWARN)) {
++	    refill_sheaf(s, sheaf, gfp)) {
+ 		sheaf_flush_unused(s, sheaf);
+ 		free_empty_sheaf(s, sheaf);
+ 		return;
+@@ -7400,7 +7421,7 @@
+ static unsigned int
+ __refill_objects_node(struct kmem_cache *s, void **p, gfp_t gfp, unsigned int min,
+ 		      unsigned int max, struct kmem_cache_node *n,
+-		      bool allow_spin)
++		      bool allow_spin, bool *pfmemalloc)
+ {
+ 	struct partial_bulk_context pc;
+ 	struct slab *slab, *slab2;
+@@ -7422,6 +7443,9 @@
+ 		list_del(&slab->slab_list);
+ 
+ 		object = get_freelist_nofreeze(s, slab, &count);
++
++		if (slab_test_pfmemalloc(slab))
++			*pfmemalloc = true;
+ 
+ 		while (count && refilled < max) {
+ 			p[refilled] = object;
+@@ -7473,7 +7497,7 @@
+ #ifdef CONFIG_NUMA
+ static unsigned int
+ __refill_objects_any(struct kmem_cache *s, void **p, gfp_t gfp, unsigned int min,
+-		     unsigned int max)
++		     unsigned int max, bool *pfmemalloc)
+ {
+ 	struct zonelist *zonelist;
+ 	struct zoneref *z;
+@@ -7501,7 +7525,8 @@
+ 				continue;
+ 
+ 			r = __refill_objects_node(s, p, gfp, min, max, n,
+-						  /* allow_spin = */ false);
++						  /* allow_spin = */ false,
++						  pfmemalloc);
+ 			refilled += r;
+ 
+ 			if (r >= min) {
+@@ -7524,7 +7549,7 @@
+ #else
+ static inline unsigned int
+ __refill_objects_any(struct kmem_cache *s, void **p, gfp_t gfp, unsigned int min,
+-		     unsigned int max)
++		     unsigned int max, bool *pfmemalloc)
+ {
+ 	return 0;
+ }
+@@ -7532,7 +7557,7 @@
+ 
+ static unsigned int
+ refill_objects(struct kmem_cache *s, void **p, gfp_t gfp, unsigned int min,
+-	       unsigned int max)
++	       unsigned int max, bool *pfmemalloc)
+ {
+ 	int local_node = numa_mem_id();
+ 	unsigned int refilled;
+@@ -7540,12 +7565,13 @@
+ 
+ 	refilled = __refill_objects_node(s, p, gfp, min, max,
+ 					 get_node(s, local_node),
+-					 /* allow_spin = */ true);
++					 /* allow_spin = */ true,
++					 pfmemalloc);
+ 	if (refilled >= min)
+ 		return refilled;
+ 
+ 	refilled += __refill_objects_any(s, p + refilled, gfp, min - refilled,
+-					 max - refilled);
++					 max - refilled, pfmemalloc);
+ 	if (refilled >= min)
+ 		return refilled;
+ 
+@@ -7560,6 +7586,9 @@
+ 	refilled += alloc_from_new_slab(s, slab, p + refilled, max - refilled,
+ 					/* allow_spin = */ true);
+ 
++	if (slab_test_pfmemalloc(slab))
++		*pfmemalloc = true;
++
+ 	if (refilled < min)
+ 		goto new_slab;
+ 
+@@ -7570,6 +7599,7 @@
+ static bool __kmem_cache_alloc_bulk(struct kmem_cache *s, gfp_t flags,
+ 		size_t size, void **p)
+ {
++	bool pfmemalloc;
+ 	int i;
+ 
+ 	if (IS_ENABLED(CONFIG_SLUB_TINY) || kmem_cache_debug(s)) {
+@@ -7587,7 +7617,7 @@
+ 			maybe_wipe_obj_freeptr(s, p[i]);
+ 		}
+ 	} else {
+-		i = refill_objects(s, p, flags, size, size);
++		i = refill_objects(s, p, flags, size, size, &pfmemalloc);
+ 		if (i < size)
+ 			goto error;
+ 		stat_add(s, ALLOC_SLOWPATH, i);
